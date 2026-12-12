@@ -69,13 +69,17 @@
         </div>
         <div class="form-row form-row-inline">
           <label class="form-label">Browser:</label>
-          <select id="profile-browser-select">
-            <option value="chrome">Chrome</option>
-            <option value="brave">Brave</option>
-            <option value="edge">Edge</option>
-            <option value="arc">Arc</option>
-            <option value="helium">Helium</option>
-          </select>
+          <span id="profile-browser-preview"></span>
+          <input type="text" id="profile-browser-input" list="browser-suggestions" maxlength="40" placeholder="Chrome, Vivaldi, etc." />
+          <datalist id="browser-suggestions">
+            <option value="Chrome"></option>
+            <option value="Brave"></option>
+            <option value="Edge"></option>
+            <option value="Arc"></option>
+            <option value="Helium"></option>
+            <option value="Vivaldi"></option>
+            <option value="Opera"></option>
+          </datalist>
         </div>
         <div class="form-row">
           <button id="register-btn" class="btn-primary">Create Profile</button>

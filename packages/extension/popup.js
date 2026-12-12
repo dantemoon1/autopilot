@@ -28,6 +28,32 @@ function parseSvg(svgString) {
   return wrapper.firstElementChild;
 }
 
+// A profile's browser is free text. Names we ship an icon for resolve to
+// a known id; anything else keeps the typed name and gets a generated
+// letter icon, so every Chromium browser works without new artwork.
+const BROWSER_ALIASES = {
+  "google chrome": "chrome",
+  "brave browser": "brave",
+  "microsoft edge": "edge",
+};
+
+function resolveBrowser(value) {
+  const typed = (value || "").trim();
+  const lower = typed.toLowerCase();
+  const id = BROWSER_NAMES[lower] ? lower : BROWSER_ALIASES[lower] || null;
+  return id ? { id, name: BROWSER_NAMES[id] } : { id: null, name: typed };
+}
+
+function monogram(name) {
+  let hash = 0;
+  for (const ch of name.toLowerCase()) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  const el = document.createElement("span");
+  el.className = "browser-monogram";
+  el.textContent = [...name][0].toUpperCase();
+  el.style.background = `hsl(${hash % 360} 55% 42%)`;
+  return el;
+}
+
 // Helpers
 function profileKey(browser, directory) {
   return `${browser}:${directory}`;
@@ -39,28 +65,35 @@ function parseProfileKey(key) {
   return { browser: key.slice(0, idx), directory: key.slice(idx + 1) };
 }
 
-function browserIcon(browserId) {
+function browserIcon(browser) {
   const span = document.createElement("span");
   span.className = "browser-icon";
-  const markup = BROWSER_ICONS[browserId];
+  const { id, name } = resolveBrowser(browser);
+  if (name) span.title = name;
+  const markup = BROWSER_ICONS[id];
   if (markup) {
     const wrapper = document.createElement("div");
     wrapper.insertAdjacentHTML("afterbegin", markup);
     span.appendChild(wrapper.firstElementChild);
+  } else if (name) {
+    span.appendChild(monogram(name));
   }
   return span;
 }
 
-function profileLabel(browserId, profileName) {
-  return `${BROWSER_NAMES[browserId] || browserId} \u2013 ${profileName}`;
+function profileLabel(browser, profileName) {
+  return `${resolveBrowser(browser).name} \u2013 ${profileName}`;
 }
 
 async function detectBrowser() {
   // Try userAgentData brands first (works for Brave, Edge)
+  // Any brand other than the generic Chromium/Chrome ones (and the
+  // "Not A Brand" filler) is the browser naming itself: Brave, Edge,
+  // Opera, and so on.
   const brands = navigator.userAgentData?.brands || [];
   for (const { brand } of brands) {
-    if (brand === "Brave") return "brave";
-    if (brand === "Microsoft Edge") return "edge";
+    if (/not.*brand/i.test(brand) || brand === "Chromium" || brand === "Google Chrome") continue;
+    return resolveBrowser(brand).id || brand;
   }
 
   // For browsers that don't identify in UA (Helium, Arc),
@@ -389,9 +422,19 @@ function showRegisterScreen(existing = []) {
   useExistingLink.hidden = existing.length === 0;
   registerScreen.hidden = false;
   detectBrowser().then((detected) => {
-    document.getElementById("profile-browser-select").value = detected;
+    // Don't overwrite something the user already typed.
+    if (!browserInput.value) browserInput.value = resolveBrowser(detected).name;
+    updateBrowserPreview();
   });
 }
+
+const browserInput = document.getElementById("profile-browser-input");
+
+function updateBrowserPreview() {
+  document.getElementById("profile-browser-preview")
+    .replaceChildren(browserIcon(browserInput.value));
+}
+browserInput.addEventListener("input", updateBrowserPreview);
 
 const POPUP_CACHE_KEY_RULES = "popupCachedRules";
 const POPUP_CACHE_KEY_PROFILES = "popupCachedProfiles";
@@ -607,7 +650,9 @@ document.getElementById("register-btn").addEventListener("click", async () => {
 
   // Check if this name is already used by another profile
   const existing = await chrome.runtime.sendMessage({ action: "list_profiles" });
-  const browser = document.getElementById("profile-browser-select").value;
+  // Known browsers are stored by id, anything else as typed.
+  const typed = resolveBrowser(browserInput.value);
+  const browser = typed.id || typed.name;
   if (existing.profiles?.some((p) => p.name === name && p.browser === browser)) {
     showStatus("That name is taken. Pick another, or use the existing profile.", true);
     return;

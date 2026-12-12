@@ -17,7 +17,7 @@ autopilot fixes that. Set a rule once, and links go where they belong, automatic
 
 ### Supported browsers
 
-Chrome, Brave, Edge, Arc, Helium. Route between any combination.
+Any Chromium browser in cloud mode: Chrome, Brave, Edge, Arc, Helium, Vivaldi, Opera and others. Route between any combination. Local mode supports Chrome, Brave, Edge, Arc, and Helium.
 
 ## Two ways to use it
 
