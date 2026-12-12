@@ -807,3 +807,72 @@ input.edit-profile-input {
 .footer-row a:hover {
   color: #71717a;
 }
+
+/* Second-browser step — shown until there is another profile to route to */
+.second-browser {
+  border: 1px solid #27272a;
+  border-radius: 6px;
+  padding: 14px;
+  margin-bottom: 10px;
+  text-align: center;
+}
+
+.second-browser[hidden] {
+  display: none;
+}
+
+.second-browser-title {
+  font-size: 13px;
+  color: #fafafa;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.second-browser-sub {
+  font-size: 11px;
+  color: #a1a1aa;
+  margin-bottom: 12px;
+}
+
+#use-existing-link {
+  margin-top: 10px;
+}
+
+#use-existing-link[hidden] {
+  display: none;
+}
+
+.btn-delete-profile--confirm {
+  color: #ef4444;
+}
+
+/* First-install welcome tab — the popup page, centred and enlarged */
+.welcome-only {
+  display: none;
+}
+
+html.welcome {
+  background: #121215;
+}
+
+html.welcome body {
+  margin: 96px auto 0;
+  zoom: 1.25;
+}
+
+html.welcome .welcome-only {
+  display: block;
+}
+
+.welcome-tagline {
+  color: #a1a1aa;
+  font-size: 12px;
+  margin: -6px 0 16px;
+}
+
+.welcome-pin {
+  color: #52525b;
+  font-size: 10px;
+  text-align: center;
+  margin-top: 16px;
+}

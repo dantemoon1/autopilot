@@ -23,7 +23,7 @@ Chrome, Brave, Edge, Arc, Helium. Route between any combination.
 
 ### Cloud mode
 
-Sign in with Google. Rules sync across browsers and computers. One free rule included, upgrade for more.
+Sign in with Google. Rules sync across browsers and computers. Two free rules included, upgrade for more.
 
 ### Local mode (self-host)
 

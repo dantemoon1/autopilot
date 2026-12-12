@@ -60,9 +60,16 @@ async function logRouteEvent(url, profileName, success, error, incoming = false)
 
 // ── Lifecycle ──
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
   chrome.runtime.setUninstallURL(UNINSTALL_URL);
   startup();
+  // First install: open setup in a tab so the user doesn't have to find
+  // the toolbar icon. It's the popup page in a full-tab layout.
+  if (details.reason === "install") {
+    chrome.tabs
+      .create({ url: chrome.runtime.getURL("popup.html?welcome") })
+      .catch(() => {});
+  }
 });
 
 chrome.runtime.onStartup.addListener(startup);
@@ -116,7 +123,7 @@ async function serverFetch(path, options = {}) {
 
 const AUTH_CALLBACK_URL = "https://autopilotapp.co/auth-callback.html";
 
-async function signIn() {
+async function signIn(openerTabId) {
   const nonce = crypto.randomUUID();
   await chrome.storage.session.set({ pendingNonce: nonce });
   const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -127,7 +134,11 @@ async function signIn() {
   authUrl.searchParams.set("nonce", nonce);
   authUrl.searchParams.set("prompt", "select_account");
 
-  await chrome.tabs.create({ url: authUrl.toString() });
+  // With an opener, closing the auth tab hands focus back to it.
+  await chrome.tabs.create({
+    url: authUrl.toString(),
+    ...(openerTabId ? { openerTabId } : {}),
+  });
 }
 
 // Receive messages from website pages (external messaging)
@@ -471,7 +482,7 @@ chrome.contextMenus.onClicked.addListener(async (info) => {
 
 // ── Message relay (popup ↔ background) ──
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // Messages from offscreen document
   if (message.source === "offscreen") {
     if (message.type === "open-url" && message.url &&
@@ -533,7 +544,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.action === "sign_in") {
-    signIn()
+    signIn(sender.tab?.id)
       .then((data) => sendResponse({ success: true, ...data }))
       .catch((err) => sendResponse({ error: err.message }));
     return true;
@@ -927,7 +938,7 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
   }
   if (details.transitionType === "reload") return;
   routedTabs.delete(details.tabId);
-  await evaluateNavigation(details);
+  await evaluateNavigation(details, true);
 });
 
 // A relayed nav that fails (DNS error, etc.) never commits — mark it so
@@ -959,12 +970,90 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
   await evaluateNavigation(details);
 });
 
+// What the tab was showing before this navigation, or null if it has
+// nothing worth keeping (new tab, blank, or a tab opened for the link).
+// Uses webNavigation so no "tabs" permission is needed.
+async function priorPageUrl(details) {
+  const frame = await chrome.webNavigation
+    .getFrame({ tabId: details.tabId, frameId: 0 })
+    .catch(() => null);
+  const url = frame?.url || "";
+  if (url === details.url) return null;
+  return /^(https?|file):/.test(url) ? url : null;
+}
+
+// Resolves true once the tab's pending navigation commits, false if it
+// fails or doesn't commit in time.
+function waitForCommit(tabId, ms = 5000) {
+  return new Promise((resolve) => {
+    const done = (ok) => {
+      clearTimeout(timer);
+      chrome.webNavigation.onCommitted.removeListener(onCommit);
+      chrome.webNavigation.onErrorOccurred.removeListener(onError);
+      resolve(ok);
+    };
+    const onCommit = (d) => { if (d.tabId === tabId && d.frameId === 0) done(true); };
+    const onError = (d) => { if (d.tabId === tabId && d.frameId === 0) done(false); };
+    const timer = setTimeout(() => done(false), ms);
+    chrome.webNavigation.onCommitted.addListener(onCommit);
+    chrome.webNavigation.onErrorOccurred.addListener(onError);
+  });
+}
+
+// After a successful route, get the routed URL out of the source tab.
+// A tab opened just for the link is closed. A tab that already had a
+// page goes back to it instead — closing it would throw away what the
+// user was reading.
+//   prior: null (nothing to keep) | { url } | { committed: true }
+async function leaveSourceTab(details, prior) {
+  const { tabId } = details;
+  if (!prior) {
+    await chrome.tabs.remove(tabId).catch(() => {});
+    return;
+  }
+  let committed = prior.committed === true;
+  if (!committed) {
+    // Listen first so a commit landing during the check isn't missed.
+    const commit = waitForCommit(tabId);
+    const frame = await chrome.webNavigation
+      .getFrame({ tabId, frameId: 0 })
+      .catch(() => null);
+    if (!frame) return; // tab is gone
+    committed = frame.url !== prior.url || (await commit);
+  }
+  // Never committed (failed, download, timed out): the old page is
+  // still showing, nothing to undo.
+  if (!committed) return;
+  // Going back re-navigates to the old page; don't evaluate that.
+  if (prior.url) recentRedirects.set(prior.url, Date.now());
+  try {
+    await chrome.tabs.goBack(tabId);
+  } catch {
+    // No history entry to return to (the navigation replaced it).
+    // Reload the old page if we know it, otherwise close as before.
+    if (prior.url) await chrome.tabs.update(tabId, { url: prior.url }).catch(() => {});
+    else await chrome.tabs.remove(tabId).catch(() => {});
+  }
+}
+
 // Shared routing evaluation — runs on every top-level navigation except
 // while a relay-opened tab is still inside its exemption window.
-async function evaluateNavigation(details) {
+// `alreadyCommitted` is set by the onCommitted path, where the tab has
+// by definition navigated away from an existing page.
+async function evaluateNavigation(details, alreadyCommitted = false) {
   if (routingTabs.has(details.tabId)) return;
   const lastRedirect = recentRedirects.get(details.url);
   if (lastRedirect && Date.now() - lastRedirect < 3000) return;
+
+  // Capture before any other await — once the navigation commits, the
+  // previous page's URL is no longer readable.
+  let prior;
+  if (alreadyCommitted) {
+    prior = { committed: true };
+  } else {
+    const url = await priorPageUrl(details);
+    prior = url ? { url } : null;
+  }
 
   const mode = await getMode();
 
@@ -996,7 +1085,7 @@ async function evaluateNavigation(details) {
           if (result?.ok) {
             flashIcon("success");
             logRouteEvent(details.url, targetName, true);
-            await chrome.tabs.remove(details.tabId).catch(() => {});
+            await leaveSourceTab(details, prior);
           } else {
             flashIcon("error");
             logRouteEvent(details.url, targetName, false, result?.error);
@@ -1043,7 +1132,7 @@ async function evaluateNavigation(details) {
           if (result.success) {
             flashIcon("success");
             logRouteEvent(details.url, targetName, true);
-            await chrome.tabs.remove(details.tabId).catch(() => {});
+            await leaveSourceTab(details, prior);
           } else {
             flashIcon("error");
             logRouteEvent(details.url, targetName, false);

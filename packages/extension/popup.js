@@ -212,6 +212,7 @@ class ProfileSelect {
 }
 
 function showProfilePicker(profilesList, currentId) {
+  existingProfilesForPicker = profilesList;
   const pickList = document.getElementById("pick-profile-list");
   pickList.replaceChildren();
   for (const p of profilesList) {
@@ -274,8 +275,21 @@ function showProfilePicker(profilesList, currentId) {
     deleteBtn.type = "button";
     deleteBtn.className = "btn-edit-profile btn-delete-profile";
     deleteBtn.textContent = "delete";
+    let confirmTimer = null;
     deleteBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
+      // Deleting also removes every rule that points here — ask twice.
+      if (!confirmTimer) {
+        deleteBtn.textContent = "confirm";
+        deleteBtn.classList.add("btn-delete-profile--confirm");
+        confirmTimer = setTimeout(() => {
+          confirmTimer = null;
+          deleteBtn.textContent = "delete";
+          deleteBtn.classList.remove("btn-delete-profile--confirm");
+        }, 3000);
+        return;
+      }
+      clearTimeout(confirmTimer);
       const result = await chrome.runtime.sendMessage({
         action: "delete_profile",
         profileId: p.id,
@@ -332,6 +346,53 @@ const addRuleForm = document.getElementById("add-rule-form");
 let profiles = [];
 let currentMode = "free";
 
+// Mirrors FREE_RULES_LIMIT on the server, which is the real enforcement
+// (it answers "upgrade_required"); this only skips a pointless form.
+const FREE_RULES_LIMIT = 2;
+
+// Opened as a tab on first install — same page, roomier layout.
+const isWelcomeTab = new URLSearchParams(location.search).has("welcome");
+if (isWelcomeTab) document.documentElement.classList.add("welcome");
+
+const STORE_URL =
+  "https://chromewebstore.google.com/detail/autopilot/cojhoeoiabkniahpnhobifbgpicfabpg?utm_source=extension";
+
+const secondBrowserCard = document.getElementById("second-browser-card");
+const useExistingLink = document.getElementById("use-existing-link");
+
+// Profiles already on the account when this browser has none selected —
+// offered behind "Use an existing profile" on the register screen.
+let existingProfilesForPicker = [];
+
+// Routing needs somewhere to send links. Until a second profile exists,
+// show how to add one instead of letting the user create a rule that
+// can never fire.
+function updateSecondBrowserGate() {
+  const needsSecond = profiles.length < 2;
+  secondBrowserCard.hidden = !needsSecond;
+  if (needsSecond) {
+    document.getElementById("second-browser-sub").textContent =
+      currentMode === "paid"
+        ? "Open this link there, install, and sign in."
+        : "Open this link there and install.";
+    addRuleForm.hidden = true;
+    showFormBtn.hidden = true;
+  } else if (addRuleForm.hidden) {
+    showFormBtn.hidden = false;
+  }
+}
+
+// Register is the default for a browser with no profile; picking an
+// existing one (reinstall) is the secondary path.
+function showRegisterScreen(existing = []) {
+  existingProfilesForPicker = existing;
+  useExistingLink.hidden = existing.length === 0;
+  registerScreen.hidden = false;
+  detectBrowser().then((detected) => {
+    document.getElementById("profile-browser-select").value = detected;
+  });
+}
+
 const POPUP_CACHE_KEY_RULES = "popupCachedRules";
 const POPUP_CACHE_KEY_PROFILES = "popupCachedProfiles";
 
@@ -376,7 +437,11 @@ async function refreshPopupCacheAndRepaint(paidProfileId) {
 
     if (profilesChanged) {
       profiles = freshProfiles;
-      newProfileSelect.populatePaid(profiles);
+      const keep = profiles.some((p) => p.id === newProfileSelect.value)
+        ? newProfileSelect.value
+        : profiles.find((p) => p.id !== paidProfileId)?.id;
+      newProfileSelect.populatePaid(profiles, keep);
+      updateSecondBrowserGate();
       // If our own profile got renamed on another device, update the label.
       const myProfile = profiles.find((p) => p.id === paidProfileId);
       if (myProfile) currentProfileSelect._triggerText.textContent = myProfile.name;
@@ -443,6 +508,19 @@ function setupCopyButton(btnId, codeEl) {
 setupCopyButton("copy-cmd-btn", "install-command");
 setupCopyButton("copy-update-btn", () => document.querySelector("#update-banner code"));
 
+document.getElementById("copy-link-btn").addEventListener("click", async (e) => {
+  await navigator.clipboard.writeText(STORE_URL);
+  const btn = e.currentTarget;
+  btn.textContent = "Copied";
+  setTimeout(() => { btn.textContent = "Copy link"; }, 1500);
+});
+
+useExistingLink.addEventListener("click", (e) => {
+  e.preventDefault();
+  registerScreen.hidden = true;
+  showProfilePicker(existingProfilesForPicker);
+});
+
 document.getElementById("sign-in-btn").addEventListener("click", async () => {
   const btn = document.getElementById("sign-in-btn");
   const originalHTML = btn.innerHTML;
@@ -450,6 +528,12 @@ document.getElementById("sign-in-btn").addEventListener("click", async () => {
   btn.textContent = "Signing in...";
   try {
     await chrome.runtime.sendMessage({ action: "sign_in" });
+    // In a tab the page outlives the auth tab — if the user comes back
+    // without finishing, give them the button back.
+    window.addEventListener("focus", () => {
+      btn.disabled = false;
+      btn.innerHTML = originalHTML;
+    }, { once: true });
     init();
   } catch (err) {
     showStatus("Sign in failed", true);
@@ -512,11 +596,9 @@ document.getElementById("switch-mode-link").addEventListener("click", async (e) 
 });
 
 
-document.getElementById("new-profile-btn").addEventListener("click", async () => {
+document.getElementById("new-profile-btn").addEventListener("click", () => {
   document.getElementById("pick-profile-screen").hidden = true;
-  const detected = await detectBrowser();
-  document.getElementById("profile-browser-select").value = detected;
-  registerScreen.hidden = false;
+  showRegisterScreen(existingProfilesForPicker);
 });
 
 document.getElementById("register-btn").addEventListener("click", async () => {
@@ -527,7 +609,7 @@ document.getElementById("register-btn").addEventListener("click", async () => {
   const existing = await chrome.runtime.sendMessage({ action: "list_profiles" });
   const browser = document.getElementById("profile-browser-select").value;
   if (existing.profiles?.some((p) => p.name === name && p.browser === browser)) {
-    showStatus("That name is already used. Try a unique name like 'Work Chrome' or 'Home Helium'.", true);
+    showStatus("That name is taken. Pick another, or use the existing profile.", true);
     return;
   }
 
@@ -550,7 +632,7 @@ showFormBtn.addEventListener("click", async () => {
     const subRes = await chrome.runtime.sendMessage({ action: "check_subscription" });
     if (!subRes.active) {
       const rules = await loadRules();
-      if (rules.length >= 1) {
+      if (rules.length >= FREE_RULES_LIMIT) {
         mainUI.hidden = true;
         document.getElementById("upgrade-screen").hidden = false;
         return;
@@ -599,6 +681,8 @@ function renderRules(rules) {
   rulesList.replaceChildren();
 
   if (rules.length === 0) {
+    // The second-browser card is the empty state until routing is possible.
+    if (profiles.length < 2) return;
     const empty = document.createElement("div");
     empty.className = "empty-state";
     empty.textContent = "No rules configured";
@@ -784,13 +868,7 @@ async function init() {
       const existing = await chrome.runtime.sendMessage({ action: "list_profiles" });
       const existingProfiles = existing.profiles || [];
 
-      if (existingProfiles.length > 0) {
-        showProfilePicker(existingProfiles);
-      } else {
-        const detected = await detectBrowser();
-        document.getElementById("profile-browser-select").value = detected;
-        registerScreen.hidden = false;
-      }
+      showRegisterScreen(existingProfiles);
       return;
     }
 
@@ -832,14 +910,12 @@ async function init() {
       // common path the stored profile really is gone, so re-pick.
       await chrome.storage.local.remove(["paidProfileId"]);
       modeInfo.paidProfileId = null;
+      mainUI.hidden = true;
       if (profiles.length > 0) {
-        mainUI.hidden = true;
+        existingProfilesForPicker = profiles;
         showProfilePicker(profiles);
       } else {
-        mainUI.hidden = true;
-        const detected = await detectBrowser();
-        document.getElementById("profile-browser-select").value = detected;
-        registerScreen.hidden = false;
+        showRegisterScreen();
       }
       return;
     }
@@ -862,7 +938,12 @@ async function init() {
     }
 
     document.getElementById("sign-out-link").hidden = false;
-    newProfileSelect.populatePaid(profiles);
+    // Default the target to the other browser — the common case.
+    newProfileSelect.populatePaid(
+      profiles,
+      profiles.find((p) => p.id !== modeInfo.paidProfileId)?.id
+    );
+    updateSecondBrowserGate();
     renderRules(rulesRes);
   } else if (currentMode === "local") {
     // Local mode: check native host
@@ -898,7 +979,14 @@ async function init() {
     mainUI.hidden = false;
     document.getElementById("switch-mode-link").hidden = false;
     currentProfileSelect.populateFree(profiles, currentProfile);
-    newProfileSelect.populateFree(profiles);
+    const other = currentProfile
+      ? profiles.find((p) => profileKey(p.browser, p.directory) !== currentProfile)
+      : null;
+    newProfileSelect.populateFree(
+      profiles,
+      other ? profileKey(other.browser, other.directory) : undefined
+    );
+    updateSecondBrowserGate();
     renderRules(rules);
 
     // Check for helper updates
@@ -960,5 +1048,11 @@ async function renderRouteLog() {
     logContainer.appendChild(row);
   }
 }
+
+// Sign-in finishes in another tab; when this page is still open (the
+// welcome tab), move on as soon as the session lands.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.authToken?.newValue && !setupScreen.hidden) init();
+});
 
 init().then(renderRouteLog);
